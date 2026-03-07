@@ -7,7 +7,6 @@ require('dotenv').config();
 
 const app = express();
 
-// Accept all headers from Make to prevent crashes
 app.use((req, res, next) => {
     res.header("Access-Control-Allow-Origin", "*");
     res.header("Access-Control-Allow-Headers", "*");
@@ -48,33 +47,18 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 let transport;
 
 app.get("/sse", async (req, res) => {
-    try {
-        // Give Make the absolute URL so it does not get lost
-        const absoluteMessageUrl = `https://${req.headers.host}/messages`;
-        transport = new SSEServerTransport(absoluteMessageUrl, res);
-        await server.connect(transport);
-    } catch (error) {
-        console.error("SSE Error:", error);
-        res.status(500).send("SSE Setup Failed");
-    }
+    transport = new SSEServerTransport("/messages", res);
+    await server.connect(transport);
 });
 
-app.post("/messages", express.json(), async (req, res) => {
-    try {
-        if (transport) {
-            await transport.handlePostMessage(req, res);
-        } else {
-            res.status(400).send("No active connection");
-        }
-    } catch (error) {
-        console.error("Message Error:", error);
-        res.status(500).send("Message Handling Failed");
+// CRITICAL FIX: Removed express.json() here.
+// The SDK needs to read the raw stream directly.
+app.post("/messages", async (req, res) => {
+    if (transport) {
+        await transport.handlePostMessage(req, res);
+    } else {
+        res.status(400).send("No active connection");
     }
-});
-
-// Catch rogue Make.com requests
-app.post("/sse", (req, res) => {
-    res.status(200).send("OK");
 });
 
 const PORT = process.env.PORT || 3000;
