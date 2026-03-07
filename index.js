@@ -2,61 +2,79 @@ const { Server } = require("@modelcontextprotocol/sdk/server/index.js");
 const { SSEServerTransport } = require("@modelcontextprotocol/sdk/server/sse.js");
 const { ListToolsRequestSchema, CallToolRequestSchema } = require("@modelcontextprotocol/sdk/types.js");
 const express = require("express");
+const fetch = require("node-fetch");
+require('dotenv').config();
 
 const app = express();
 
-// Network Logger - This will print every incoming request to Railway logs
+// Payagan si Make.com na pumasok nang walang restrictions
 app.use((req, res, next) => {
-    console.log(`[NETWORK] ${req.method} request to ${req.url}`);
+    res.header("Access-Control-Allow-Origin", "*");
+    res.header("Access-Control-Allow-Headers", "*");
     next();
 });
 
 const server = new Server({
-    name: "frank-tracer-bus",
+    name: "frank-brave-search",
     version: "1.0.0",
 }, {
     capabilities: { tools: {} }
 });
 
+// Ito 'yung lalabas sa dropdown sa Make!
 server.setRequestHandler(ListToolsRequestSchema, async () => ({
     tools: [{
-        name: "ping_test",
-        description: "A simple tool to test the connection",
-        inputSchema: { type: "object", properties: {} }
+        name: "search_solution",
+        description: "Search Brave for technical solutions",
+        inputSchema: {
+            type: "object",
+            properties: { query: { type: "string" } },
+            required: ["query"]
+        }
     }]
 }));
 
+// Ang logic ng Brave Search
 server.setRequestHandler(CallToolRequestSchema, async (request) => {
-    return { content: [{ type: "text", text: "Pong! The system bus is alive." }] };
+    if (request.params.name === "search_solution") {
+        const query = request.params.arguments.query;
+        const response = await fetch(`https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(query)}`, {
+            headers: { 'X-Subscription-Token': process.env.BRAVE_API_KEY, 'Accept': 'application/json' }
+        });
+        const data = await response.json();
+        const results = data.web?.results?.slice(0, 3).map(r => `${r.title}: ${r.description}`).join('\n');
+        return { content: [{ type: "text", text: results || "No results found." }] };
+    }
 });
 
 let transport;
 
 app.get("/sse", async (req, res) => {
-    console.log("[SSE] Connection request received");
-    try {
-        transport = new SSEServerTransport("/messages", res);
-        await server.connect(transport);
-        console.log("[SSE] Transport connected successfully");
-    } catch (error) {
-        console.error("[SSE ERROR]", error);
-        res.status(500).send("Handshake failed");
-    }
+    console.log("[CONNECT] Make.com is connecting to SSE...");
+    transport = new SSEServerTransport("/messages", res);
+    await server.connect(transport);
 });
 
 app.post("/messages", async (req, res) => {
-    console.log("[MESSAGE] Tool execution requested");
-    try {
-        if (transport) {
+    console.log("[COMMAND] Make.com sent a message!");
+    if (transport) {
+        try {
             await transport.handlePostMessage(req, res);
-        } else {
-            console.log("[MESSAGE] No transport found");
-            res.status(400).send("No active connection");
+        } catch (error) {
+            console.error("[ERROR]", error);
+            // CRITICAL FIX: Huwag mag-send ng error kung nakasagot na tayo
+            if (!res.headersSent) {
+                res.status(500).send("Message error");
+            }
         }
-    } catch (error) {
-        console.error("[MESSAGE ERROR]", error);
-        res.status(500).send("Failed to process message");
+    } else {
+        if (!res.headersSent) res.status(400).send("No transport");
     }
+});
+
+// Pang-salu sa weird Make.com pings
+app.post("/sse", (req, res) => {
+    if (!res.headersSent) res.status(200).send("OK");
 });
 
 const PORT = process.env.PORT || 3000;
