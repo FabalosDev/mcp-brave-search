@@ -7,7 +7,13 @@ require('dotenv').config();
 
 const app = express();
 
-// 1. Initialize MCP Server
+// Accept all headers from Make to prevent crashes
+app.use((req, res, next) => {
+    res.header("Access-Control-Allow-Origin", "*");
+    res.header("Access-Control-Allow-Headers", "*");
+    next();
+});
+
 const server = new Server({
     name: "frank-brave-search",
     version: "1.0.0",
@@ -15,22 +21,18 @@ const server = new Server({
     capabilities: { tools: {} }
 });
 
-// 2. Define your tool
 server.setRequestHandler(ListToolsRequestSchema, async () => ({
     tools: [{
         name: "search_solution",
-        description: "Search Brave for technical solutions to support tickets",
+        description: "Search Brave for technical solutions",
         inputSchema: {
             type: "object",
-            properties: {
-                query: { type: "string", description: "Search query" }
-            },
+            properties: { query: { type: "string" } },
             required: ["query"]
         }
     }]
 }));
 
-// 3. Handle the tool logic
 server.setRequestHandler(CallToolRequestSchema, async (request) => {
     if (request.params.name === "search_solution") {
         const query = request.params.arguments.query;
@@ -38,21 +40,41 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
             headers: { 'X-Subscription-Token': process.env.BRAVE_API_KEY, 'Accept': 'application/json' }
         });
         const data = await response.json();
-        const results = data.web?.results?.slice(0, 3).map(r => `${r.title}: ${r.description} (${r.url})`).join('\n') || "No results.";
-
-        return { content: [{ type: "text", text: results }] };
+        const results = data.web?.results?.slice(0, 3).map(r => `${r.title}: ${r.description}`).join('\n');
+        return { content: [{ type: "text", text: results || "No results found." }] };
     }
 });
 
-// 4. SSE Endpoints for Make.com
 let transport;
+
 app.get("/sse", async (req, res) => {
-    transport = new SSEServerTransport("/messages", res);
-    await server.connect(transport);
+    try {
+        // Give Make the absolute URL so it does not get lost
+        const absoluteMessageUrl = `https://${req.headers.host}/messages`;
+        transport = new SSEServerTransport(absoluteMessageUrl, res);
+        await server.connect(transport);
+    } catch (error) {
+        console.error("SSE Error:", error);
+        res.status(500).send("SSE Setup Failed");
+    }
 });
 
 app.post("/messages", express.json(), async (req, res) => {
-    await transport.handlePostMessage(req, res);
+    try {
+        if (transport) {
+            await transport.handlePostMessage(req, res);
+        } else {
+            res.status(400).send("No active connection");
+        }
+    } catch (error) {
+        console.error("Message Error:", error);
+        res.status(500).send("Message Handling Failed");
+    }
+});
+
+// Catch rogue Make.com requests
+app.post("/sse", (req, res) => {
+    res.status(200).send("OK");
 });
 
 const PORT = process.env.PORT || 3000;
