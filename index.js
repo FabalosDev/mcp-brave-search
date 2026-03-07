@@ -1,52 +1,61 @@
-const express = require('express');
-const fetch = require('node-fetch');
+const { Server } = require("@modelcontextprotocol/sdk/server/index.js");
+const { SSEServerTransport } = require("@modelcontextprotocol/sdk/server/sse.js");
+const { ListToolsRequestSchema, CallToolRequestSchema } = require("@modelcontextprotocol/sdk/types.js");
+const express = require("express");
+const fetch = require("node-fetch");
 require('dotenv').config();
 
 const app = express();
-app.use(express.json());
 
-// MCP Tool: Search for solutions
-app.post('/search-solution', async (req, res) => {
-  try {
-    const { query } = req.body;
-
-    const response = await fetch(`https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(query)}`, {
-      headers: {
-        'X-Subscription-Token': process.env.BRAVE_API_KEY,
-        'Accept': 'application/json'
-      }
-    });
-
-    const data = await response.json();
-
-    // Return top 3 results
-    const results = data.web?.results?.slice(0, 3).map(result => ({
-      title: result.title,
-      description: result.description,
-      url: result.url
-    })) || [];
-
-    res.json({
-      success: true,
-      query: query,
-      results: results,
-      found: results.length > 0
-    });
-
-  } catch (error) {
-    res.status(500).json({
-      success: false,
-      error: error.message
-    });
-  }
+// 1. Initialize MCP Server
+const server = new Server({
+    name: "frank-brave-search",
+    version: "1.0.0",
+}, {
+    capabilities: { tools: {} }
 });
 
-// Health check
-app.get('/health', (req, res) => {
-  res.json({ status: 'ok' });
+// 2. Define your tool
+server.setRequestHandler(ListToolsRequestSchema, async () => ({
+    tools: [{
+        name: "search_solution",
+        description: "Search Brave for technical solutions to support tickets",
+        inputSchema: {
+            type: "object",
+            properties: {
+                query: { type: "string", description: "Search query" }
+            },
+            required: ["query"]
+        }
+    }]
+}));
+
+// 3. Handle the tool logic
+server.setRequestHandler(CallToolRequestSchema, async (request) => {
+    if (request.params.name === "search_solution") {
+        const query = request.params.arguments.query;
+        const response = await fetch(`https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(query)}`, {
+            headers: { 'X-Subscription-Token': process.env.BRAVE_API_KEY, 'Accept': 'application/json' }
+        });
+        const data = await response.json();
+        const results = data.web?.results?.slice(0, 3).map(r => `${r.title}: ${r.description} (${r.url})`).join('\n') || "No results.";
+
+        return { content: [{ type: "text", text: results }] };
+    }
 });
 
-const PORT = process.env.PORT || 3000;
+// 4. SSE Endpoints for Make.com
+let transport;
+app.get("/sse", async (req, res) => {
+    transport = new SSEServerTransport("/messages", res);
+    await server.connect(transport);
+});
+
+app.post("/messages", express.json(), async (req, res) => {
+    await transport.handlePostMessage(req, res);
+});
+
+const PORT = process.env.PORT || 8080;
 app.listen(PORT, () => {
-  console.log(`MCP Server running on port ${PORT}`);
+    console.log(`MCP Server running on port ${PORT}`);
 });
